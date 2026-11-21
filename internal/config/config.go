@@ -23,6 +23,7 @@ type Config struct {
 	DatabaseMaxConnLifetime time.Duration `env:"DATABASE_MAX_CONN_LIFETIME" env-required:"true"`
 	DatabaseConnectTimeout  time.Duration `env:"DATABASE_CONNECT_TIMEOUT" env-required:"true"`
 	DatabaseQueryTimeout    time.Duration `env:"DATABASE_QUERY_TIMEOUT" env-required:"true"`
+	DatabaseRollbackTimeout time.Duration `env:"DATABASE_ROLLBACK_TIMEOUT" env-required:"true"`
 
 	OTELServiceName        string `env:"OTEL_SERVICE_NAME" env-required:"true"`
 	OTELExporterEndpoint   string `env:"OTEL_EXPORTER_OTLP_ENDPOINT" env-required:"true"`

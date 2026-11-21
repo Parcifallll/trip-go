@@ -74,15 +74,15 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 		return nil, fmt.Errorf("create postgres pool: %w", err)
 	}
 
-	tripMetrics, err := telemetry.NewTripMetrics(tel.MeterProvider())
+	txManager := transaction.NewManager(pool, cfg.DatabaseRollbackTimeout)
+	tripRepo := triprepo.New(pool, cfg.DatabaseQueryTimeout)
+	historyRepo := triprepo.NewHistory(pool, cfg.DatabaseQueryTimeout)
+
+	tripMetrics, err := telemetry.NewTripMetrics(tel.MeterProvider(), tripRepo)
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("create trip metrics: %w", err)
 	}
-
-	txManager := transaction.NewManager(pool)
-	tripRepo := triprepo.New(pool, cfg.DatabaseQueryTimeout)
-	historyRepo := triprepo.NewHistory(pool, cfg.DatabaseQueryTimeout)
 
 	createUC := createusecase.New(tripRepo, historyRepo, txManager, tripMetrics, logger, time.Now, uuid.New)
 	getUC := getusecase.New(tripRepo)
@@ -157,7 +157,19 @@ func (c *Container) shutdown(ctx context.Context) error {
 		}
 	}
 
-	c.pool.Close()
+	poolClosed := make(chan struct{})
+
+	go func() {
+		c.pool.Close()
+		close(poolClosed)
+	}()
+
+	select {
+	case <-poolClosed:
+	case <-shutdownCtx.Done():
+		c.logger.WarnContext(shutdownCtx, "closing database pool timed out", slog.Any("error", shutdownCtx.Err()))
+		errs = append(errs, fmt.Errorf("close database pool: %w", shutdownCtx.Err()))
+	}
 	c.logger.InfoContext(shutdownCtx, "service stopped")
 
 	if err := c.telemetry.Shutdown(shutdownCtx); err != nil {

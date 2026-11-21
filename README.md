@@ -8,6 +8,14 @@ tripgoctl connect        # формирует .env, печатает ссылк�
 make migrate
 make run
 ```
+После команды `tripgoctl connect` нужно добавить в .env (по аналогии с .env.example) доп. поля:
+```bash
+HTTP_READ_TIMEOUT=10s
+HTTP_READ_HEADER_TIMEOUT=5s
+HTTP_WRITE_TIMEOUT=15s
+HTTP_IDLE_TIMEOUT=60s
+DATABASE_ROLLBACK_TIMEOUT=5s
+```
 
 Проверки:
 

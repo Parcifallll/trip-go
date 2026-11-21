@@ -54,7 +54,7 @@ func newEnv(t *testing.T) *env {
 		pool:    pool,
 		trips:   triprepo.New(pool, cfg.DatabaseQueryTimeout),
 		history: triprepo.NewHistory(pool, cfg.DatabaseQueryTimeout),
-		tx:      transaction.NewManager(pool),
+		tx:      transaction.NewManager(pool, cfg.DatabaseRollbackTimeout),
 	}
 }
 

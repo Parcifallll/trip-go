@@ -95,8 +95,13 @@ func (s *Server) Close() error {
 
 func routeResolver(mux *chi.Mux) middleware.RouteResolver {
 	return func(r *http.Request) string {
+		path := r.URL.RawPath
+		if path == "" {
+			path = r.URL.Path
+		}
+
 		rctx := chi.NewRouteContext()
-		if mux.Match(rctx, r.Method, r.URL.Path) {
+		if mux.Match(rctx, r.Method, path) {
 			if pattern := rctx.RoutePattern(); pattern != "" {
 				return pattern
 			}

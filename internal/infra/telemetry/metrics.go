@@ -10,10 +10,13 @@ import (
 type TripMetrics struct {
 	created   metric.Int64Counter
 	completed metric.Int64Counter
-	active    metric.Int64Gauge
 }
 
-func NewTripMetrics(mp metric.MeterProvider) (*TripMetrics, error) {
+type activeTripsCounter interface {
+	CountActive(ctx context.Context) (int64, error)
+}
+
+func NewTripMetrics(mp metric.MeterProvider, activeCounter activeTripsCounter) (*TripMetrics, error) {
 	meter := mp.Meter(instrumentationName)
 
 	created, err := meter.Int64Counter(
@@ -34,13 +37,23 @@ func NewTripMetrics(mp metric.MeterProvider) (*TripMetrics, error) {
 		return nil, fmt.Errorf("create trips.completed counter: %w", err)
 	}
 
-	active, err := meter.Int64Gauge(
+	_, err = meter.Int64ObservableGauge(
 		"tripgo.trips.active",
 		metric.WithUnit("{trip}"),
 		metric.WithDescription("Number of active trips."),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			n, err := activeCounter.CountActive(ctx)
+			if err != nil {
+				return fmt.Errorf("count active trips: %w", err)
+			}
+
+			o.Observe(n)
+
+			return nil
+		}),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("create trips.completed counter: %w", err)
+		return nil, fmt.Errorf("create trips.active gauge: %w", err)
 	}
 
 	return &TripMetrics{created: created, completed: completed}, nil
@@ -52,9 +65,4 @@ func (m *TripMetrics) TripCreated(ctx context.Context) {
 
 func (m *TripMetrics) TripCompleted(ctx context.Context) {
 	m.completed.Add(ctx, 1)
-}
-
-func (m *TripMetrics) TripActive(ctx context.Context) {
-	res =
-		m.active.Record(ctx, res)
 }
