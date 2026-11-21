@@ -54,4 +54,5 @@ test-integration:
 	go test -race -count=1 -tags=integration ./...
 
 lint:
+	golangci-lint fmt
 	golangci-lint run
