@@ -38,10 +38,15 @@ generate: generate-openapi generate-mockgen ## Все генерации
 
 generate-openapi: ## Сгенерировать типы и интерфейсы из OpenAPI
 	go tool oapi-codegen \
-      -generate types,chi-server \
-      -package api \
-      -o internal/generated/api.gen.go \
-      contracts/openapi/trip-service.openapi.yaml
+    	  -generate types,chi-server \
+    	  -package api \
+    	  -o internal/generated/api.gen.go \
+    	  contracts/openapi/trip-service.openapi.yaml
+	go tool oapi-codegen \
+	  -generate types,client \
+	  -package pushapi \
+	  -o internal/generated/pushapi/api.gen.go \
+	  contracts/openapi/push-service.openapi.yaml
 
 generate-mockgen:
 	go generate ./...

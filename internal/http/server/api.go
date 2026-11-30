@@ -30,10 +30,10 @@ func (s *apiServer) Ready(w http.ResponseWriter, r *http.Request) {
 	s.handlers.Health.Ready(w, r)
 }
 
-func (s *apiServer) ListTripPositions(w http.ResponseWriter, _ *http.Request, _ api.TripId) {
-	w.WriteHeader(http.StatusNotImplemented)
+func (s *apiServer) ListTripPositions(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	s.handlers.ListPositions.Handle(w, r, tripID)
 }
 
-func (s *apiServer) CreateTripPosition(w http.ResponseWriter, _ *http.Request, _ api.TripId) {
-	w.WriteHeader(http.StatusNotImplemented)
+func (s *apiServer) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	s.handlers.ListPositions.Handle(w, r, tripID)
 }

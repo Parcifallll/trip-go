@@ -31,10 +31,12 @@ type Config struct {
 }
 
 type Handlers struct {
-	CreateTrip *createhandler.Handler
-	GetTrip    *gethandler.Handler
-	FinishTrip *finishhandler.Handler
-	Health     *health.Handler
+	CreateTrip     *createhandler.Handler
+	GetTrip        *gethandler.Handler
+	FinishTrip     *finishhandler.Handler
+	Health         *health.Handler
+	CreatePosition *tpippositioncreate.Handler
+	ListPositions  *trippositionlist.Handler
 }
 
 type Server struct {

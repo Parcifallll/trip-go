@@ -88,6 +88,7 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 	getUC := getusecase.New(tripRepo)
 	finishUC := finishusecase.New(tripRepo, historyRepo, txManager, tripMetrics, logger, time.Now)
 
+
 	srv, err := server.New(
 		server.Config{
 			Addr:              cfg.HTTPAddr,
@@ -101,6 +102,7 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 			GetTrip:    gethandler.New(getUC, logger),
 			FinishTrip: finishhandler.New(finishUC, logger),
 			Health:     health.New(pool, cfg.DatabaseQueryTimeout),
+
 		},
 		logger,
 		tel.Tracer(),
@@ -178,3 +180,6 @@ func (c *Container) shutdown(ctx context.Context) error {
 
 	return errors.Join(errs...)
 }
+positionrepo.New(pool, cfg.DatabaseQueryTimeout);
+createpositionusecase.New(tripRepo, positionRepo, txManager, canceller, tripMetrics, time.Now);
+listpositionusecase.New(tripRepo, positionRepo);

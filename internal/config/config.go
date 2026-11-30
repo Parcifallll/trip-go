@@ -30,6 +30,13 @@ type Config struct {
 	OTELExporterProtocol   string `env:"OTEL_EXPORTER_OTLP_PROTOCOL" env-required:"true"`
 	OTELResourceAttributes string `env:"OTEL_RESOURCE_ATTRIBUTES" env-required:"true"`
 	OTELTracesSampler      string `env:"OTEL_TRACES_SAMPLER" env-required:"true"`
+
+	PositionCheckInterval string `env:"POSITION_CHECK_INTERVAL" env-required:"true"`
+	PositionStaleAfter    string `env:"POSITION_STALE_AFTER" env-required:"true"`
+	PositionWorkers       int    `env:"POSITION_WORKERS" env-required:"true"`
+	PositionQueueSize     int    `env:"POSITION_QUEUE_SIZE" env-required:"true"`
+	PushHTTPUrl           string `env:"PUSH_HTTP_URL" env-required:"true"`
+	PushRequestTimeout    string `env:"PUSH_REQUEST_TIMEOUT" env-required:"true"`
 }
 
 func Load() (*Config, error) {
