@@ -72,6 +72,6 @@ internal/infra       пул pgx, менеджер транзакций, теле
 Метрики и трейсы уходят по OTLP в коллектор. Логи: `slog`, JSON, в записи есть `trace_id` и `span_id`.
 
 
-![Jaeger](docs/img/Jaeger.png)
+![Jaeger](./../img/Jaeger.png)
 
-![Grafana](docs/img/Grafana.png)
+![Grafana](./../img/Grafana.png)
