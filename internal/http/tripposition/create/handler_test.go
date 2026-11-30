@@ -18,7 +18,7 @@ import (
 	"github.com/Parcifallll/trip-go/internal/domain/position"
 	"github.com/Parcifallll/trip-go/internal/domain/trip"
 	api "github.com/Parcifallll/trip-go/internal/generated"
-	"github.com/Parcifallll/trip-go/internal/http/position/create"
+	"github.com/Parcifallll/trip-go/internal/http/tripposition/create"
 	"github.com/Parcifallll/trip-go/internal/model"
 )
 
@@ -142,7 +142,6 @@ func TestHandler_Handle_InvalidBody(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// No EXPECT: the usecase must not be called for a body that fails parsing.
 			ctrl := gomock.NewController(t)
 			uc := NewMockuseCase(ctrl)
 

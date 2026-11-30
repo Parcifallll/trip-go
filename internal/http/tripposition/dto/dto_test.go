@@ -10,7 +10,7 @@ import (
 
 	"github.com/Parcifallll/trip-go/internal/domain/position"
 	"github.com/Parcifallll/trip-go/internal/domain/trip"
-	"github.com/Parcifallll/trip-go/internal/http/position/dto"
+	"github.com/Parcifallll/trip-go/internal/http/tripposition/dto"
 )
 
 func TestFromPositions_EmptyIsEmptyArray(t *testing.T) {

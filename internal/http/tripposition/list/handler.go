@@ -7,8 +7,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Parcifallll/trip-go/internal/http/domainerror"
-	"github.com/Parcifallll/trip-go/internal/http/position/dto"
 	"github.com/Parcifallll/trip-go/internal/http/response"
+	"github.com/Parcifallll/trip-go/internal/http/tripposition/dto"
 )
 
 type Handler struct {

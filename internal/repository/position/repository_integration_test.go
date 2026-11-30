@@ -62,7 +62,6 @@ func newEnv(t *testing.T) *env {
 	}
 }
 
-// createTrip saves an active trip and removes it (with its positions, by cascade) after the test.
 func (e *env) createTrip(t *testing.T) domain.Trip {
 	t.Helper()
 
@@ -113,7 +112,6 @@ func TestRepository_ListByTrip_OrdersByRecordedAtThenID(t *testing.T) {
 	ctx := context.Background()
 	tr := e.createTrip(t)
 
-	// Saved out of order on purpose: the late one first, then two with the same recorded_at.
 	late, err := e.positions.Save(ctx, newPosition(tr.ID, base.Add(2*time.Minute)))
 	if err != nil {
 		t.Fatalf("save late: %v", err)
@@ -188,8 +186,6 @@ func TestRepository_UpdateLastPositionAt_NeverMovesBackwards(t *testing.T) {
 	}
 }
 
-// savePositionInTx mirrors what the usecase does: insert a position and move last_position_at
-// in one transaction. A non-nil failAfter makes the transaction roll back at the very end.
 func (e *env) savePositionInTx(tripID uuid.UUID, at time.Time, failAfter error) error {
 	return e.tx.Do(context.Background(), func(ctx context.Context) error {
 		if _, err := e.positions.Save(ctx, newPosition(tripID, at)); err != nil {

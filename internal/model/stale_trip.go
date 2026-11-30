@@ -7,7 +7,8 @@ import (
 )
 
 type StaleTrip struct {
-	TripID      uuid.UUID
-	DriverID    uuid.UUID
+	TripID   uuid.UUID
+	DriverID uuid.UUID
+
 	SilentSince time.Time
 }

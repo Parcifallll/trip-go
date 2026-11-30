@@ -18,8 +18,6 @@ func New(trips tripRepository, positions positionRepository) *UseCase {
 	return &UseCase{trips: trips, positions: positions}
 }
 
-// Execute returns the route of the trip.
-// An unknown trip is an error (404), while a known trip without positions yields an empty route.
 func (u *UseCase) Execute(ctx context.Context, tripID uuid.UUID) ([]position.Position, error) {
 	if _, err := u.trips.Get(ctx, tripID); err != nil {
 		return nil, fmt.Errorf("get trip: %w", err)

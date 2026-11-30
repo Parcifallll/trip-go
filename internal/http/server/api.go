@@ -35,5 +35,5 @@ func (s *apiServer) ListTripPositions(w http.ResponseWriter, r *http.Request, tr
 }
 
 func (s *apiServer) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
-	s.handlers.ListPositions.Handle(w, r, tripID)
+	s.handlers.CreatePosition.Handle(w, r, tripID)
 }

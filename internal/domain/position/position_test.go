@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	tripID = uuid.MustParse("11111111-1111-1111-1111-111111111111")
-	now    = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	spb    = trip.Coordinates{Latitude: 59.9350, Longitude: 30.3350}
+	tripID   = uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	now      = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	spb      = trip.Coordinates{Latitude: 59.9350, Longitude: 30.3350}
+	latitude = "coordinates.latitude"
 )
 
 func TestNew(t *testing.T) {
@@ -70,21 +71,21 @@ func TestNew(t *testing.T) {
 			tripID:     tripID,
 			coords:     trip.Coordinates{Latitude: 90.1, Longitude: 30},
 			recordedAt: now,
-			wantField:  "coordinates.latitude",
+			wantField:  latitude,
 		},
 		{
 			name:       "latitude below range",
 			tripID:     tripID,
 			coords:     trip.Coordinates{Latitude: -90.1, Longitude: 30},
 			recordedAt: now,
-			wantField:  "coordinates.latitude",
+			wantField:  latitude,
 		},
 		{
 			name:       "latitude is NaN",
 			tripID:     tripID,
 			coords:     trip.Coordinates{Latitude: math.NaN(), Longitude: 30},
 			recordedAt: now,
-			wantField:  "coordinates.latitude",
+			wantField:  latitude,
 		},
 		{
 			name:       "longitude above range",

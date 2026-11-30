@@ -37,10 +37,8 @@ func New(
 }
 
 func (u *UseCase) Execute(ctx context.Context, in model.CreatePositionInput) (position.Position, error) {
-	// The database keeps microseconds, so truncate to return exactly what will be stored.
 	recordedAt := in.RecordedAt.UTC().Truncate(time.Microsecond)
 
-	// Validate before opening a transaction: invalid input must not touch the database.
 	p, err := position.New(in.TripID, in.Coordinates, recordedAt, u.now())
 	if err != nil {
 		return position.Position{}, fmt.Errorf("new position: %w", err)
@@ -49,7 +47,6 @@ func (u *UseCase) Execute(ctx context.Context, in model.CreatePositionInput) (po
 	var saved position.Position
 
 	err = u.tx.Do(ctx, func(ctx context.Context) error {
-		// The row lock serializes this operation with finishing the trip.
 		t, err := u.trips.GetForUpdate(ctx, p.TripID)
 		if err != nil {
 			return fmt.Errorf("get trip for update: %w", err)
@@ -74,8 +71,6 @@ func (u *UseCase) Execute(ctx context.Context, in model.CreatePositionInput) (po
 		return position.Position{}, err
 	}
 
-	// Only after a successful commit: if the transaction had rolled back, the trip would still be
-	// stale in the database, and cancelling the poll before that would just lose the check for a tick.
 	u.canceller.Cancel(saved.TripID)
 	u.metrics.PositionSaved(ctx)
 

@@ -17,7 +17,7 @@ import (
 	"github.com/Parcifallll/trip-go/internal/domain/position"
 	"github.com/Parcifallll/trip-go/internal/domain/trip"
 	api "github.com/Parcifallll/trip-go/internal/generated"
-	"github.com/Parcifallll/trip-go/internal/http/position/list"
+	"github.com/Parcifallll/trip-go/internal/http/tripposition/list"
 )
 
 var (
@@ -58,7 +58,7 @@ func TestHandler_Handle_Success(t *testing.T) {
 	if len(got.Positions) != 2 {
 		t.Fatalf("got %d positions, want 2", len(got.Positions))
 	}
-	// The handler must keep the order given by the usecase.
+
 	if got.Positions[0].Id != 1 || got.Positions[1].Id != 2 {
 		t.Errorf("ids = %d, %d, want 1, 2", got.Positions[0].Id, got.Positions[1].Id)
 	}
