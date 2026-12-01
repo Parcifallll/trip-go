@@ -1,44 +1,107 @@
-# TripGo — репозиторий для лабораторных работ
+# Лабораторная работа 3
+## Опрос устаревших поездок
+ ![Схема опроса устаревших поездок](assets/lab3.png)
 
-Заготовка курса «Разработка микросервисов на Go». Здесь вы делаете все пять
-работ: каждая следующая продолжает предыдущую, переписывать сервис с нуля не
-нужно.
+### Описание механики
 
-## Что делать сразу
+Когда по поездке давно не поступают координаты (больше `POSITION_STALE_AFTER`), сервис инициирует запрос координат через Push Service. Для обработки десятков тысяч активных поездок используется схема **сканер → ограниченная очередь → пул воркеров фиксированного размера**, а не горутина на каждую поездку.
 
-1. **Fork** этого репозитория к себе. Форк нужен, чтобы преподаватели видели
-   список всех работ курса одной страницей.
-2. Заведите модуль:
+### Компоненты
 
-```bash
-git clone git@github.com:<ваш-логин>/<ваш-репозиторий>.git
-cd <ваш-репозиторий>
-go mod init github.com/<ваш-логин>/<ваш-репозиторий>
+1. **Сканер** - фоновая горутина с `time.Ticker` (период `POSITION_CHECK_INTERVAL`). На каждом тике:
+   - Выполняет SQL-запрос выборки активных поездок без свежих координат
+   - Пытается поставить каждую поездку в очередь
+   - Учитывает результат в метрике `tripgo.stale_checks` (`queued` / `duplicate` / `dropped`)
+
+2. **Очередь** - буферизованный канал ёмкостью `POSITION_QUEUE_SIZE`. Предотвращает неконтролируемый рост памяти при пиковых нагрузках.
+
+3. **Пул воркеров** - `POSITION_WORKERS` горутин, разбирающих очередь:
+   - Дедупликация: одна поездка не может быть в очереди дважды (структура `pending` с мьютексом)
+   - Отмена: приход координаты убирает поездку из `pending`; воркер видит отмену и не ходит в Push Service
+   - Таймаут запроса к Push Service: `PUSH_REQUEST_TIMEOUT`
+   - После отправки команды — пауза до следующего тика сканера (защита от спама)
+
+4. **Push Gateway** - HTTP-клиент за интерфейсом, с собственным `http.Client` и таймаутами.
+
+### Параметры конфигурации
+
+| Переменная | Описание | По умолчанию |
+|---|---|---|
+| `POSITION_CHECK_INTERVAL` | Период тикера сканера | `30s` |
+| `POSITION_STALE_AFTER` | Через сколько считать поездку устаревшей | `60s` |
+| `POSITION_WORKERS` | Количество воркеров в пуле | `4` |
+| `POSITION_QUEUE_SIZE` | Размер очереди задач | `100` |
+| `PUSH_HTTP_URL` | URL Push Service (генерируется `tripgoctl`) | - |
+| `PUSH_REQUEST_TIMEOUT` | Таймаут запроса к Push Service | `1s` |
+
+### Поведение при исчерпании очереди
+
+Если очередь заполнена (`POSITION_QUEUE_SIZE` задач уже ждут):
+- Сканер **не блокируется** - поездка не ставится в очередь
+- Инкрементируется метрика `tripgo.stale_checks{result="dropped"}`
+- Пишется лог уровня `Warn`: `position request dropped: queue is full`
+- Поездка **не теряется** - она остаётся без свежих координат и попадёт в выборку на следующем тике
+
+### Индекс для выборки
+
+Для быстрой выборки устаревших поездок создан частичный индекс (миграция `00005`):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_active_silent_since_idx
+    ON trips ((COALESCE(last_position_at, started_at)), id)
+    WHERE status = 'active';
 ```
 
-Путь модуля потом не меняется — иначе придётся править все импорты. Проще всего
-взять адрес своего репозитория, каким бы он ни был.
+`EXPLAIN (ANALYZE)` показывает `Index Scan` вместо `Seq Scan`.
 
-Дальше — [`homework/docs/getting-started.md`](https://github.com/course-go-autumn-2026/course/blob/main/homework/docs/getting-started.md)
-в репозитории курса: инструменты, окружение, миграции, вид сданной работы.
+### Метрики
 
-## Где что лежит
+| Метрика | Тип | Описание |
+|---|---|---|
+| `tripgo.stale_checks` | Counter | Результат попытки постановки: `queued`, `duplicate`, `dropped` |
+| `tripgo.position_requests.queue.size` | Gauge | Текущий размер очереди |
+| `tripgo.position_requests.workers.active` | Gauge | Количество занятых воркеров |
+| `tripgo.position_requests` | Counter | Результат запроса к Push: `success`, `error`, `dropped` |
+| `tripgo.position_requests.duration` | Histogram | Длительность вызова Push Service |
+| `tripgo.positions.saved` | Counter | Количество сохранённых координат |
 
-| Что | Где |
-|---|---|
-| Задания, документация, контракты | [`course-go-autumn-2026/course`](https://github.com/course-go-autumn-2026/course) |
-| Слайды и записи лекций | [`lections/`](https://github.com/course-go-autumn-2026/course/tree/main/lections) |
-| Как оценивают, дедлайны, порядок сдачи | [`homework/docs/grading.md`](https://github.com/course-go-autumn-2026/course/blob/main/homework/docs/grading.md) |
-| Локальное окружение и утилита `tripgoctl` | [`course-go-autumn-2026/course-infra`](https://github.com/course-go-autumn-2026/course-infra) |
+### Трассировка
 
-Задания появляются по мере курса, каждое — после своей пары лекций.
+- Вызов Push Service — отдельный спан `push.send`
+- Спан обработки задачи воркером связывается со спаном сканера через **span link** (не parent), так как обработка асинхронна и переживает исходный тик
 
-## Как сдавать
+## Запуск
 
-Ветка `homework/NN` от `main`, pull request в `main` своего форка, ССЫЛКУ НИКУДА СКИДЫВАТЬ НЕ НУЖНО, ревьюер сам найдет ее внутри вашего форка. Подробно — в `grading.md` репозитория курса.
+Перед запуском добавить недостающие поля из env.example (пример переменных актуален для ЛР3)
+```bash
+# Поднять окружение
+tripgoctl environment start
+tripgoctl connect
 
-## Чужие работы
+# Применить миграции
+make migrate
 
-Форки видны всем, включая ваши. Смотреть чужие решения, пока идёт курс, —
-плохая идея: одинаковый код виден сразу, а разбираться на защите придётся
-самому.
+# Запустить сервис
+make run
+
+# Тесты
+make test
+make lint
+```
+
+## Структура проекта
+
+```
+cmd/service/              # Точка входа
+internal/
+  config/                 # Конфигурация
+  container/              # DI-контейнер
+  http/                   # HTTP-хендлеры, middleware
+  usecase/                # Бизнес-логика
+  repository/             # Репозитории (PostgreSQL)
+  worker/positions/       # Сканер, очередь, worker pool
+  gateway/push/           # Gateway в Push Service
+  infra/telemetry/        # Метрики, логирование, трейсинг
+  model/                  # Доменные модели
+migrations/               # SQL-миграции (goose)
+```
