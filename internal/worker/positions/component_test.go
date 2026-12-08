@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/goleak"
+	"go.uber.org/mock/gomock"
 
 	"github.com/Parcifallll/trip-go/internal/model"
 	"github.com/Parcifallll/trip-go/internal/worker/positions"
@@ -56,20 +57,20 @@ func (f *fakeTicker) tick(t *testing.T) {
 	}
 }
 
-type fakeFinder struct {
+type finderScript struct {
 	mu    sync.Mutex
 	trips []model.StaleTrip
 	errs  []error
 }
 
-func (f *fakeFinder) set(trips ...model.StaleTrip) {
+func (f *finderScript) set(trips ...model.StaleTrip) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.trips = trips
 }
 
-func (f *fakeFinder) ListStale(context.Context, time.Duration) ([]model.StaleTrip, error) {
+func (f *finderScript) list() ([]model.StaleTrip, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -83,20 +84,22 @@ func (f *fakeFinder) ListStale(context.Context, time.Duration) ([]model.StaleTri
 	return slices.Clone(f.trips), nil
 }
 
-type fakePusher struct {
+type pushScript struct {
 	started chan uuid.UUID
 	gate    chan struct{}
 	once    sync.Once
 
-	mu      sync.Mutex
-	calls   []uuid.UUID
-	failFor map[uuid.UUID]error
+	mu       sync.Mutex
+	calls    []uuid.UUID
+	failFor  map[uuid.UUID]error
+	panicFor map[uuid.UUID]bool
 }
 
-func newFakePusher(blocking bool) *fakePusher {
-	p := &fakePusher{
-		started: make(chan uuid.UUID, 100),
-		failFor: make(map[uuid.UUID]error),
+func newPushScript(blocking bool) *pushScript {
+	p := &pushScript{
+		started:  make(chan uuid.UUID, 100),
+		failFor:  make(map[uuid.UUID]error),
+		panicFor: make(map[uuid.UUID]bool),
 	}
 	if blocking {
 		p.gate = make(chan struct{})
@@ -105,13 +108,18 @@ func newFakePusher(blocking bool) *fakePusher {
 	return p
 }
 
-func (p *fakePusher) RequestPosition(ctx context.Context, tripID, _ uuid.UUID) error {
+func (p *pushScript) call(ctx context.Context, tripID uuid.UUID) error {
 	p.mu.Lock()
 	p.calls = append(p.calls, tripID)
 	err := p.failFor[tripID]
+	shouldPanic := p.panicFor[tripID]
 	p.mu.Unlock()
 
 	p.started <- tripID
+
+	if shouldPanic {
+		panic("push script panic")
+	}
 
 	if p.gate != nil {
 		select {
@@ -124,20 +132,20 @@ func (p *fakePusher) RequestPosition(ctx context.Context, tripID, _ uuid.UUID) e
 	return err
 }
 
-func (p *fakePusher) release() {
+func (p *pushScript) release() {
 	if p.gate != nil {
 		p.once.Do(func() { close(p.gate) })
 	}
 }
 
-func (p *fakePusher) callCount() int {
+func (p *pushScript) callCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	return len(p.calls)
 }
 
-func (p *fakePusher) waitStarted(t *testing.T) uuid.UUID {
+func (p *pushScript) waitStarted(t *testing.T) uuid.UUID {
 	t.Helper()
 
 	select {
@@ -202,8 +210,8 @@ func assertEvents(t *testing.T, got []string, want ...string) {
 
 type fixture struct {
 	c      *positions.Component
-	finder *fakeFinder
-	pusher *fakePusher
+	finder *finderScript
+	pusher *pushScript
 	rec    *recorder
 	ticker *fakeTicker
 }
@@ -272,7 +280,7 @@ func TestComponent_CancelBetweenQueueAndProcessing(t *testing.T) {
 		t.Fatalf("shutdown: %v", err)
 	}
 
-	assertEvents(t, f.rec.waitRequests(t, 2), positions.OutcomeSuccess, positions.OutcomeDropped)
+	assertEvents(t, f.rec.waitRequests(t, 2), positions.OutcomeSuccess, positions.OutcomeCancelled)
 	if got := f.pusher.callCount(); got != 1 {
 		t.Fatalf("Push Service was called %d times, want 1", got)
 	}
@@ -328,12 +336,17 @@ func TestComponent_PoolRunsConfiguredNumberOfWorkers(t *testing.T) {
 	}
 }
 
-func TestComponent_ParentContextCancelStopsEverything(t *testing.T) {
+func TestComponent_ParentContextCancelDoesNotStopScanner(t *testing.T) {
 	f := newFixtureWithoutStart(t, defaultConfig(), false)
+	f.finder.set(staleTrip(0))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	f.c.Start(ctx)
 	cancel()
+
+	f.ticker.tick(t)
+	assertEvents(t, f.rec.waitStale(t, 1), positions.ResultQueued)
+	assertEvents(t, f.rec.waitRequests(t, 1), positions.OutcomeSuccess)
 
 	if err := f.shutdown(); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -383,7 +396,25 @@ func TestComponent_ShutdownAbortsWorkersWhenTimeIsUp(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want %v", err, context.Canceled)
 	}
-	assertEvents(t, f.rec.waitRequests(t, 2), positions.OutcomeError, positions.OutcomeError)
+	assertEvents(t, f.rec.waitRequests(t, 1), positions.OutcomeError)
+	if got := f.pusher.callCount(); got != 1 {
+		t.Fatalf("Push Service was called %d times, want 1: the queue must not be processed after the deadline", got)
+	}
+}
+
+func TestComponent_PanicInTaskDoesNotStopTheWorker(t *testing.T) {
+	f := newFixture(t, defaultConfig(), false)
+	t0, t1 := staleTrip(0), staleTrip(1)
+	f.pusher.panicFor[t0.TripID] = true
+	f.finder.set(t0, t1)
+
+	f.ticker.tick(t)
+	f.rec.waitStale(t, 2)
+
+	assertEvents(t, f.rec.waitRequests(t, 2), positions.OutcomeError, positions.OutcomeSuccess)
+	if got := f.pusher.callCount(); got != 2 {
+		t.Fatalf("Push Service was called %d times, want 2", got)
+	}
 }
 
 func TestComponent_PushFailureDoesNotStopTheWorker(t *testing.T) {
@@ -416,7 +447,9 @@ func TestNew_RejectsInvalidConfig(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Workers = 0
 
-	_, err := positions.New(cfg, &fakeFinder{}, newFakePusher(false), newRecorder(),
+	ctrl := gomock.NewController(t)
+
+	_, err := positions.New(cfg, NewMockstaleTripFinder(ctrl), NewMockpusher(ctrl), newRecorder(),
 		noop.NewTracerProvider().Tracer("test"),
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -435,14 +468,26 @@ func newFixtureWithTracer(t *testing.T, cfg positions.Config, blocking bool, tra
 	t.Helper()
 
 	f := &fixture{
-		finder: &fakeFinder{},
-		pusher: newFakePusher(blocking),
+		finder: &finderScript{},
+		pusher: newPushScript(blocking),
 		rec:    newRecorder(),
 		ticker: newFakeTicker(),
 	}
 
+	ctrl := gomock.NewController(t)
+
+	finderMock := NewMockstaleTripFinder(ctrl)
+	finderMock.EXPECT().ListStale(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(context.Context, time.Duration) ([]model.StaleTrip, error) { return f.finder.list() }).
+		AnyTimes()
+
+	pusherMock := NewMockpusher(ctrl)
+	pusherMock.EXPECT().RequestPosition(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, tripID, _ uuid.UUID) error { return f.pusher.call(ctx, tripID) }).
+		AnyTimes()
+
 	c, err := positions.New(
-		cfg, f.finder, f.pusher, f.rec, tracer,
+		cfg, finderMock, pusherMock, f.rec, tracer,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		positions.WithTickerFactory(func(time.Duration) positions.Ticker { return f.ticker }),
 	)

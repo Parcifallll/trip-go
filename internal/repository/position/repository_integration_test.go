@@ -16,8 +16,10 @@ import (
 	domain "github.com/Parcifallll/trip-go/internal/domain/trip"
 	"github.com/Parcifallll/trip-go/internal/infra/postgres"
 	"github.com/Parcifallll/trip-go/internal/infra/postgres/transaction"
+	"github.com/Parcifallll/trip-go/internal/model"
 	positionrepo "github.com/Parcifallll/trip-go/internal/repository/position"
 	triprepo "github.com/Parcifallll/trip-go/internal/repository/trip"
+	positioncreate "github.com/Parcifallll/trip-go/internal/usecase/position/create"
 )
 
 var (
@@ -186,26 +188,53 @@ func TestRepository_UpdateLastPositionAt_NeverMovesBackwards(t *testing.T) {
 	}
 }
 
-func (e *env) savePositionInTx(tripID uuid.UUID, at time.Time, failAfter error) error {
-	return e.tx.Do(context.Background(), func(ctx context.Context) error {
-		if _, err := e.positions.Save(ctx, newPosition(tripID, at)); err != nil {
-			return err
-		}
-		if err := e.trips.UpdateLastPositionAt(ctx, tripID, at); err != nil {
-			return err
-		}
+type noopCanceller struct{}
 
-		return failAfter
-	})
+func (noopCanceller) Cancel(uuid.UUID) {}
+
+type noopMetrics struct{}
+
+func (noopMetrics) PositionSaved(context.Context) {}
+
+type failingUpdateTrips struct {
+	*triprepo.Repository
+
+	err error
 }
 
-func TestSavePositionInTx_CommitUpdatesBoth(t *testing.T) {
+func (f failingUpdateTrips) UpdateLastPositionAt(context.Context, uuid.UUID, time.Time) error {
+	return f.err
+}
+
+func (e *env) createPosition(tripID uuid.UUID, at time.Time, updateErr error) error {
+	now := func() time.Time { return base.Add(time.Hour) }
+
+	var uc *positioncreate.UseCase
+	if updateErr != nil {
+		uc = positioncreate.New(
+			failingUpdateTrips{Repository: e.trips, err: updateErr},
+			e.positions, e.tx, noopCanceller{}, noopMetrics{}, now,
+		)
+	} else {
+		uc = positioncreate.New(e.trips, e.positions, e.tx, noopCanceller{}, noopMetrics{}, now)
+	}
+
+	_, err := uc.Execute(context.Background(), model.CreatePositionInput{
+		TripID:      tripID,
+		Coordinates: newPosition(tripID, at).Coordinates,
+		RecordedAt:  at,
+	})
+
+	return err
+}
+
+func TestCreatePosition_CommitUpdatesBoth(t *testing.T) {
 	e := newEnv(t)
 	tr := e.createTrip(t)
 	at := base.Add(time.Minute)
 
-	if err := e.savePositionInTx(tr.ID, at, nil); err != nil {
-		t.Fatalf("save in tx: %v", err)
+	if err := e.createPosition(tr.ID, at, nil); err != nil {
+		t.Fatalf("create position: %v", err)
 	}
 
 	positions, err := e.positions.ListByTrip(context.Background(), tr.ID)
@@ -220,11 +249,11 @@ func TestSavePositionInTx_CommitUpdatesBoth(t *testing.T) {
 	}
 }
 
-func TestSavePositionInTx_RollbackLeavesNothing(t *testing.T) {
+func TestCreatePosition_RollbackLeavesNothing(t *testing.T) {
 	e := newEnv(t)
 	tr := e.createTrip(t)
 
-	err := e.savePositionInTx(tr.ID, base.Add(time.Minute), errBoom)
+	err := e.createPosition(tr.ID, base.Add(time.Minute), errBoom)
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("error = %v, want %v", err, errBoom)
 	}

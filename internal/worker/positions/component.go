@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,7 +107,7 @@ func New(
 }
 
 func (c *Component) Start(ctx context.Context) {
-	scanCtx, stopScan := context.WithCancel(ctx)
+	scanCtx, stopScan := context.WithCancel(context.WithoutCancel(ctx))
 	c.stopScan = stopScan
 
 	workCtx, abortWork := context.WithCancel(context.WithoutCancel(ctx))
@@ -146,7 +147,9 @@ func (c *Component) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		c.abortWork()
 		<-drained
-		c.logger.WarnContext(ctx, "positions component stopped before the queue was drained")
+		c.logger.WarnContext(ctx, "positions component stopped before the queue was drained",
+			"abandoned_tasks", len(c.queue),
+		)
 
 		return fmt.Errorf("drain positions queue: %w", ctx.Err())
 	}
@@ -232,8 +235,33 @@ func (c *Component) workerLoop(ctx context.Context) {
 	defer c.workers.Done()
 
 	for t := range c.queue {
-		c.handle(ctx, t)
+		if ctx.Err() != nil {
+			c.pending.release(t.trip.TripID)
+
+			return
+		}
+
+		c.safeHandle(ctx, t)
 	}
+}
+
+func (c *Component) safeHandle(ctx context.Context, t task) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+
+		c.pending.done(t.trip.TripID)
+		c.metrics.PositionRequest(ctx, OutcomeError)
+		c.logger.ErrorContext(ctx, "position request panicked",
+			"trip_id", t.trip.TripID,
+			"panic", fmt.Sprint(r),
+			"stack", string(debug.Stack()),
+		)
+	}()
+
+	c.handle(ctx, t)
 }
 
 func (c *Component) handle(ctx context.Context, t task) {
@@ -245,8 +273,8 @@ func (c *Component) handle(ctx context.Context, t task) {
 	defer span.End()
 
 	if !c.pending.claim(t.trip.TripID) {
-		span.SetAttributes(attribute.String("positions.result", OutcomeDropped))
-		c.metrics.PositionRequest(ctx, OutcomeDropped)
+		span.SetAttributes(attribute.String("positions.result", OutcomeCancelled))
+		c.metrics.PositionRequest(ctx, OutcomeCancelled)
 
 		return
 	}

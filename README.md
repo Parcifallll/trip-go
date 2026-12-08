@@ -61,7 +61,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_active_silent_since_idx
 | `tripgo.stale_checks` | Counter | Результат попытки постановки: `queued`, `duplicate`, `dropped` |
 | `tripgo.position_requests.queue.size` | Gauge | Текущий размер очереди |
 | `tripgo.position_requests.workers.active` | Gauge | Количество занятых воркеров |
-| `tripgo.position_requests` | Counter | Результат запроса к Push: `success`, `error`, `dropped` |
+| `tripgo.position_requests` | Counter | Результат запроса к Push: `success`, `error`, `cancelled` |
 | `tripgo.position_requests.duration` | Histogram | Длительность вызова Push Service |
 | `tripgo.positions.saved` | Counter | Количество сохранённых координат |
 

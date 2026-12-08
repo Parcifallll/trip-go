@@ -1,3 +1,4 @@
+//go:generate go tool mockgen -source ${GOFILE} -destination mocks_test.go -package ${GOPACKAGE}_test
 package positions
 
 import (
@@ -16,9 +17,9 @@ const (
 )
 
 const (
-	OutcomeSuccess = "success"
-	OutcomeError   = "error"
-	OutcomeDropped = "dropped"
+	OutcomeSuccess   = "success"
+	OutcomeError     = "error"
+	OutcomeCancelled = "cancelled"
 )
 
 type (
