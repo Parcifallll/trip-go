@@ -20,6 +20,8 @@ import (
 	createhandler "github.com/Parcifallll/trip-go/internal/http/trip/create"
 	finishhandler "github.com/Parcifallll/trip-go/internal/http/trip/finish"
 	gethandler "github.com/Parcifallll/trip-go/internal/http/trip/get"
+	trippositioncreate "github.com/Parcifallll/trip-go/internal/http/tripposition/create"
+	trippositionlist "github.com/Parcifallll/trip-go/internal/http/tripposition/list"
 )
 
 type Config struct {
@@ -31,10 +33,12 @@ type Config struct {
 }
 
 type Handlers struct {
-	CreateTrip *createhandler.Handler
-	GetTrip    *gethandler.Handler
-	FinishTrip *finishhandler.Handler
-	Health     *health.Handler
+	CreateTrip     *createhandler.Handler
+	GetTrip        *gethandler.Handler
+	FinishTrip     *finishhandler.Handler
+	Health         *health.Handler
+	CreatePosition *trippositioncreate.Handler
+	ListPositions  *trippositionlist.Handler
 }
 
 type Server struct {

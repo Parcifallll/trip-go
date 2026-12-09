@@ -1,7 +1,7 @@
 include .env
 export
 
-.PHONY: infra-start infra-stop migrate migrate-create migrate-downrun generate
+.PHONY: infra-start infra-stop cluster-start cluster-connect get-pods migrate-create migrate migrate-down migrate-status run generate generate-openapi generate-mockgen test test-integration lint
 
 infra-start: ## Запустить инфраструктуру
 	tripgoctl environment start
@@ -17,7 +17,7 @@ cluster-connect:  ## адреса и ссылки на веб-интерфейс
 	tripgoctl connect
 
 get-pods:
-	kubectl get pods -n tripgo-lab-02
+	kubectl get pods -n tripgo-lab-03
 
 migrate-create: ## Создать SQL-миграцию с порядковым номером
 	go tool goose -s -dir migrations create "$(NAME)" sql
@@ -38,10 +38,15 @@ generate: generate-openapi generate-mockgen ## Все генерации
 
 generate-openapi: ## Сгенерировать типы и интерфейсы из OpenAPI
 	go tool oapi-codegen \
-      -generate types,chi-server \
-      -package api \
-      -o internal/generated/api.gen.go \
-      contracts/openapi/trip-service.openapi.yaml
+    	  -generate types,chi-server \
+    	  -package api \
+    	  -o internal/generated/api.gen.go \
+    	  contracts/openapi/trip-service.openapi.yaml
+	go tool oapi-codegen \
+	  -generate types,client \
+	  -package pushapi \
+	  -o internal/generated/pushapi/api.gen.go \
+	  contracts/openapi/push-service.openapi.yaml
 
 generate-mockgen:
 	go generate ./...

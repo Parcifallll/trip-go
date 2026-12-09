@@ -23,13 +23,20 @@ type Config struct {
 	DatabaseMaxConnLifetime time.Duration `env:"DATABASE_MAX_CONN_LIFETIME" env-required:"true"`
 	DatabaseConnectTimeout  time.Duration `env:"DATABASE_CONNECT_TIMEOUT" env-required:"true"`
 	DatabaseQueryTimeout    time.Duration `env:"DATABASE_QUERY_TIMEOUT" env-required:"true"`
-	DatabaseRollbackTimeout time.Duration `env:"DATABASE_ROLLBACK_TIMEOUT" env-required:"true"`
+	DatabaseRollbackTimeout time.Duration `env:"DATABASE_ROLLBACK_TIMEOUT" env-default:"5s"`
 
 	OTELServiceName        string `env:"OTEL_SERVICE_NAME" env-required:"true"`
 	OTELExporterEndpoint   string `env:"OTEL_EXPORTER_OTLP_ENDPOINT" env-required:"true"`
 	OTELExporterProtocol   string `env:"OTEL_EXPORTER_OTLP_PROTOCOL" env-required:"true"`
 	OTELResourceAttributes string `env:"OTEL_RESOURCE_ATTRIBUTES" env-required:"true"`
 	OTELTracesSampler      string `env:"OTEL_TRACES_SAMPLER" env-required:"true"`
+
+	PositionCheckInterval time.Duration `env:"POSITION_CHECK_INTERVAL" env-required:"true"`
+	PositionStaleAfter    time.Duration `env:"POSITION_STALE_AFTER" env-required:"true"`
+	PositionWorkers       int           `env:"POSITION_WORKERS" env-required:"true"`
+	PositionQueueSize     int           `env:"POSITION_QUEUE_SIZE" env-required:"true"`
+	PushHTTPURL           string        `env:"PUSH_HTTP_URL" env-required:"true"`
+	PushRequestTimeout    time.Duration `env:"PUSH_REQUEST_TIMEOUT" env-required:"true"`
 }
 
 func Load() (*Config, error) {

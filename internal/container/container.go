@@ -12,18 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Parcifallll/trip-go/internal/config"
+	"github.com/Parcifallll/trip-go/internal/gateway/push"
 	"github.com/Parcifallll/trip-go/internal/http/health"
 	"github.com/Parcifallll/trip-go/internal/http/server"
 	createhandler "github.com/Parcifallll/trip-go/internal/http/trip/create"
 	finishhandler "github.com/Parcifallll/trip-go/internal/http/trip/finish"
 	gethandler "github.com/Parcifallll/trip-go/internal/http/trip/get"
+	trippositioncreate "github.com/Parcifallll/trip-go/internal/http/tripposition/create"
+	trippositionlist "github.com/Parcifallll/trip-go/internal/http/tripposition/list"
 	"github.com/Parcifallll/trip-go/internal/infra/postgres"
 	"github.com/Parcifallll/trip-go/internal/infra/postgres/transaction"
 	"github.com/Parcifallll/trip-go/internal/infra/telemetry"
+	positionrepo "github.com/Parcifallll/trip-go/internal/repository/position"
 	triprepo "github.com/Parcifallll/trip-go/internal/repository/trip"
+	createpositionusecase "github.com/Parcifallll/trip-go/internal/usecase/position/create"
+	listpositionusecase "github.com/Parcifallll/trip-go/internal/usecase/position/list"
 	createusecase "github.com/Parcifallll/trip-go/internal/usecase/trip/create"
 	finishusecase "github.com/Parcifallll/trip-go/internal/usecase/trip/finish"
 	getusecase "github.com/Parcifallll/trip-go/internal/usecase/trip/get"
+	"github.com/Parcifallll/trip-go/internal/worker/positions"
 )
 
 type Container struct {
@@ -31,6 +38,8 @@ type Container struct {
 	logger    *slog.Logger
 	telemetry *telemetry.Telemetry
 	pool      *pgxpool.Pool
+	push      *push.Gateway
+	positions *positions.Component
 	server    *server.Server
 }
 
@@ -77,6 +86,7 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 	txManager := transaction.NewManager(pool, cfg.DatabaseRollbackTimeout)
 	tripRepo := triprepo.New(pool, cfg.DatabaseQueryTimeout)
 	historyRepo := triprepo.NewHistory(pool, cfg.DatabaseQueryTimeout)
+	positionRepo := positionrepo.New(pool, cfg.DatabaseQueryTimeout)
 
 	tripMetrics, err := telemetry.NewTripMetrics(tel.MeterProvider(), tripRepo)
 	if err != nil {
@@ -84,9 +94,52 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 		return nil, fmt.Errorf("create trip metrics: %w", err)
 	}
 
+	positionMetrics, err := telemetry.NewPositionMetrics(tel.MeterProvider())
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("create position metrics: %w", err)
+	}
+
+	pushGateway, err := push.New(push.Config{
+		BaseURL: cfg.PushHTTPURL,
+		Timeout: cfg.PushRequestTimeout,
+	}, tel.Tracer())
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("create push gateway: %w", err)
+	}
+
+	positionsWorker, err := positions.New(
+		positions.Config{
+			CheckInterval: cfg.PositionCheckInterval,
+			StaleAfter:    cfg.PositionStaleAfter,
+			Workers:       cfg.PositionWorkers,
+			QueueSize:     cfg.PositionQueueSize,
+			PushTimeout:   cfg.PushRequestTimeout,
+		},
+		tripRepo,
+		pushGateway,
+		positionMetrics,
+		tel.Tracer(),
+		logger,
+	)
+	if err != nil {
+		pushGateway.Close()
+		pool.Close()
+		return nil, fmt.Errorf("create positions worker: %w", err)
+	}
+
+	if err := positionMetrics.ObservePool(positionsWorker.QueueSize, positionsWorker.ActiveWorkers); err != nil {
+		pushGateway.Close()
+		pool.Close()
+		return nil, fmt.Errorf("observe positions pool: %w", err)
+	}
+
 	createUC := createusecase.New(tripRepo, historyRepo, txManager, tripMetrics, logger, time.Now, uuid.New)
 	getUC := getusecase.New(tripRepo)
 	finishUC := finishusecase.New(tripRepo, historyRepo, txManager, tripMetrics, logger, time.Now)
+	createPositionUC := createpositionusecase.New(tripRepo, positionRepo, txManager, positionsWorker, positionMetrics, time.Now)
+	listPositionsUC := listpositionusecase.New(tripRepo, positionRepo)
 
 	srv, err := server.New(
 		server.Config{
@@ -97,16 +150,19 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 			IdleTimeout:       cfg.HTTPIdleTimeout,
 		},
 		server.Handlers{
-			CreateTrip: createhandler.New(createUC, logger),
-			GetTrip:    gethandler.New(getUC, logger),
-			FinishTrip: finishhandler.New(finishUC, logger),
-			Health:     health.New(pool, cfg.DatabaseQueryTimeout),
+			CreateTrip:     createhandler.New(createUC, logger),
+			GetTrip:        gethandler.New(getUC, logger),
+			FinishTrip:     finishhandler.New(finishUC, logger),
+			Health:         health.New(pool, cfg.DatabaseQueryTimeout),
+			CreatePosition: trippositioncreate.New(createPositionUC, logger),
+			ListPositions:  trippositionlist.New(listPositionsUC, logger),
 		},
 		logger,
 		tel.Tracer(),
 		tel.Meter(),
 	)
 	if err != nil {
+		pushGateway.Close()
 		pool.Close()
 		return nil, fmt.Errorf("create http server: %w", err)
 	}
@@ -116,11 +172,15 @@ func build(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) (*
 		logger:    logger,
 		telemetry: tel,
 		pool:      pool,
+		push:      pushGateway,
+		positions: positionsWorker,
 		server:    srv,
 	}, nil
 }
 
 func (c *Container) Run(ctx context.Context) error {
+	c.positions.Start(ctx)
+
 	serverErr := make(chan error, 1)
 
 	go func() {
@@ -156,6 +216,12 @@ func (c *Container) shutdown(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("close http server: %w", closeErr))
 		}
 	}
+
+	if err := c.positions.Shutdown(shutdownCtx); err != nil {
+		errs = append(errs, fmt.Errorf("shutdown positions worker: %w", err))
+	}
+
+	c.push.Close()
 
 	poolClosed := make(chan struct{})
 

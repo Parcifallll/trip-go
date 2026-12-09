@@ -1,77 +1,107 @@
-# Лабораторная работа 2. Архитектура, качество кода и observability
+# Лабораторная работа 3
+## Опрос устаревших поездок
+ ![Схема опроса устаревших поездок](assets/lab3.png)
+
+### Описание механики
+
+Когда по поездке давно не поступают координаты (больше `POSITION_STALE_AFTER`), сервис инициирует запрос координат через Push Service. Для обработки десятков тысяч активных поездок используется схема **сканер → ограниченная очередь → пул воркеров фиксированного размера**, а не горутина на каждую поездку.
+
+### Компоненты
+
+1. **Сканер** - фоновая горутина с `time.Ticker` (период `POSITION_CHECK_INTERVAL`). На каждом тике:
+   - Выполняет SQL-запрос выборки активных поездок без свежих координат
+   - Пытается поставить каждую поездку в очередь
+   - Учитывает результат в метрике `tripgo.stale_checks` (`queued` / `duplicate` / `dropped`)
+
+2. **Очередь** - буферизованный канал ёмкостью `POSITION_QUEUE_SIZE`. Предотвращает неконтролируемый рост памяти при пиковых нагрузках.
+
+3. **Пул воркеров** - `POSITION_WORKERS` горутин, разбирающих очередь:
+   - Дедупликация: одна поездка не может быть в очереди дважды (структура `pending` с мьютексом)
+   - Отмена: приход координаты убирает поездку из `pending`; воркер видит отмену и не ходит в Push Service
+   - Таймаут запроса к Push Service: `PUSH_REQUEST_TIMEOUT`
+   - После отправки команды — пауза до следующего тика сканера (защита от спама)
+
+4. **Push Gateway** - HTTP-клиент за интерфейсом, с собственным `http.Client` и таймаутами.
+
+### Параметры конфигурации
+
+| Переменная | Описание | По умолчанию |
+|---|---|---|
+| `POSITION_CHECK_INTERVAL` | Период тикера сканера | `30s` |
+| `POSITION_STALE_AFTER` | Через сколько считать поездку устаревшей | `60s` |
+| `POSITION_WORKERS` | Количество воркеров в пуле | `4` |
+| `POSITION_QUEUE_SIZE` | Размер очереди задач | `100` |
+| `PUSH_HTTP_URL` | URL Push Service (генерируется `tripgoctl`) | - |
+| `PUSH_REQUEST_TIMEOUT` | Таймаут запроса к Push Service | `1s` |
+
+### Поведение при исчерпании очереди
+
+Если очередь заполнена (`POSITION_QUEUE_SIZE` задач уже ждут):
+- Сканер **не блокируется** - поездка не ставится в очередь
+- Инкрементируется метрика `tripgo.stale_checks{result="dropped"}`
+- Пишется лог уровня `Warn`: `position request dropped: queue is full`
+- Поездка **не теряется** - она остаётся без свежих координат и попадёт в выборку на следующем тике
+
+### Индекс для выборки
+
+Для быстрой выборки устаревших поездок создан частичный индекс (миграция `00005`):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_active_silent_since_idx
+    ON trips ((COALESCE(last_position_at, started_at)), id)
+    WHERE status = 'active';
+```
+
+`EXPLAIN (ANALYZE)` показывает `Index Scan` вместо `Seq Scan`.
+
+### Метрики
+
+| Метрика | Тип | Описание |
+|---|---|---|
+| `tripgo.stale_checks` | Counter | Результат попытки постановки: `queued`, `duplicate`, `dropped` |
+| `tripgo.position_requests.queue.size` | Gauge | Текущий размер очереди |
+| `tripgo.position_requests.workers.active` | Gauge | Количество занятых воркеров |
+| `tripgo.position_requests` | Counter | Результат запроса к Push: `success`, `error`, `cancelled` |
+| `tripgo.position_requests.duration` | Histogram | Длительность вызова Push Service |
+| `tripgo.positions.saved` | Counter | Количество сохранённых координат |
+
+### Трассировка
+
+- Вызов Push Service — отдельный спан `push.send`
+- Спан обработки задачи воркером связывается со спаном сканера через **span link** (не parent), так как обработка асинхронна и переживает исходный тик
 
 ## Запуск
 
+Перед запуском добавить недостающие поля из env.example (пример переменных актуален для ЛР3)
 ```bash
+# Поднять окружение
 tripgoctl environment start
-tripgoctl connect        # формирует .env, печатает ссылки на Jaeger, Grafana, Prometheus
+tripgoctl connect
+
+# Применить миграции
 make migrate
+
+# Запустить сервис
 make run
-```
-После команды `tripgoctl connect` нужно добавить в .env (по аналогии с .env.example) доп. поля:
-```bash
-HTTP_READ_TIMEOUT=10s
-HTTP_READ_HEADER_TIMEOUT=5s
-HTTP_WRITE_TIMEOUT=15s
-HTTP_IDLE_TIMEOUT=60s
-DATABASE_ROLLBACK_TIMEOUT=5s
-```
 
-Проверки:
-
-```bash
+# Тесты
+make test
 make lint
-make test                # с -race, печатает покрытие usecase и domain
-make test-integration    # нужна запущенная инфра (tripgoctl environment start)
-make generate            # OpenAPI-код и моки (go generate ./...)
 ```
 
-## Переменные окружения
-
-Те же, что в ЛР1 + телеметрия:
-
-| Переменная | Назначение |
-|---|---|
-| `OTEL_SERVICE_NAME` | имя сервиса |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес коллектора |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | протокол OTLP |
-| `OTEL_RESOURCE_ATTRIBUTES` | атрибуты ресурса |
-| `OTEL_TRACES_SAMPLER` | сэмплирование трейсов |
-
-## Архитектура
+## Структура проекта
 
 ```
-cmd/service          main: читает конфиг, вызывает container.New, ждёт сигнала
-internal/container   создаёт все зависимости и связывает их (единственное место)
-internal/domain/trip сущность Trip, статусы, переходы, доменные ошибки
-internal/model       структуры, которые ходят между слоями
-internal/usecase     create, get, finish
-internal/http        транспорт: ручки, маппинг ошибок, middleware, сервер
-internal/repository  работа с PostgreSQL
-internal/infra       пул pgx, менеджер транзакций, телеметрия
+cmd/service/              # Точка входа
+internal/
+  config/                 # Конфигурация
+  container/              # DI-контейнер
+  http/                   # HTTP-хендлеры, middleware
+  usecase/                # Бизнес-логика
+  repository/             # Репозитории (PostgreSQL)
+  worker/positions/       # Сканер, очередь, worker pool
+  gateway/push/           # Gateway в Push Service
+  infra/telemetry/        # Метрики, логирование, трейсинг
+  model/                  # Доменные модели
+migrations/               # SQL-миграции (goose)
 ```
-
-Зависимости направлены внутрь: `http` и `repository` знают про `usecase`, `usecase` знает про `domain`, `domain` не знает ни про кого. Правила проверяет `depguard` в `.golangci.yml`:
-
-- `domain` не импортирует `net/http`, chi, pgx, squirrel, otel и сгенерированный API;
-- `usecase` не импортирует `net/http`, chi, pgx, squirrel и сгенерированный API;
-- `http/*` не импортирует `repository` и `infra`.
-
-**Интерфейсы.** Объявлены неэкспортируемыми в `contract.go` пакета-потребителя (`usecase/trip/*`, `http/trip/*`, `http/health`, `repository/trip`). Потребитель сам формулирует, что ему нужно, поэтому интерфейсы узкие, а реализацию можно заменить без правок потребителя. Моки генерируются `mockgen` в `mocks_test.go` рядом с кодом.
-
-**Ошибки.** Доменные ошибки лежат в `domain/trip`. Перевод «ошибка → Problem» сделан в одном месте, `http/domainerror`, детали внутренних ошибок клиенту не отдаются.
-
-## Отступления от целевой структуры
-
-- `http/server`: роутер, адаптер к сгенерированному `api.ServerInterface` (он один на весь сервис) и graceful shutdown. Не ручка и не middleware, но относится к транспорту.
-- `http/response`: общая запись JSON-ответа для всех ручек.
-- `http/trip/dto`: преобразование `trip.Trip` в `api.Trip`, общее для `create`, `get` и `finish`, чтобы не дублировать код.
-
-## Телеметрия
-
-Метрики и трейсы уходят по OTLP в коллектор. Логи: `slog`, JSON, в записи есть `trace_id` и `span_id`.
-
-
-![Jaeger](docs/img/Jaeger.png)
-
-![Grafana](docs/img/Grafana.png)
