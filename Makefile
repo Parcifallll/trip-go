@@ -1,7 +1,7 @@
 include .env
 export
 
-.PHONY: infra-start infra-stop cluster-start cluster-connect get-pods migrate-create migrate migrate-down migrate-status run generate generate-openapi generate-mockgen test test-integration lint
+.PHONY: infra-start infra-stop cluster-start cluster-connect get-pods migrate-create migrate migrate-down migrate-status run generate generate-openapi generate-proto generate-mockgen test test-integration lint
 
 infra-start: ## Запустить инфраструктуру
 	tripgoctl environment start
@@ -34,7 +34,7 @@ migrate-status: ## Статус миграций
 run: ## Запустить сервис локально
 	go run cmd/service/main.go
 
-generate: generate-openapi generate-mockgen ## Все генерации
+generate: generate-openapi generate-proto generate-mockgen ## Все генерации
 
 generate-openapi: ## Сгенерировать типы и интерфейсы из OpenAPI
 	go tool oapi-codegen \
@@ -42,11 +42,16 @@ generate-openapi: ## Сгенерировать типы и интерфейсы
     	  -package api \
     	  -o internal/generated/api.gen.go \
     	  contracts/openapi/trip-service.openapi.yaml
-	go tool oapi-codegen \
-	  -generate types,client \
-	  -package pushapi \
-	  -o internal/generated/pushapi/api.gen.go \
-	  contracts/openapi/push-service.openapi.yaml
+
+generate-proto:
+	protoc \
+	  --plugin=protoc-gen-go="$$(go tool -n protoc-gen-go)" \
+	  --plugin=protoc-gen-go-grpc="$$(go tool -n protoc-gen-go-grpc)" \
+	  --go_out=internal/generated --go_opt=paths=source_relative \
+	  --go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+	  -I contracts/proto \
+	  contracts/proto/trip/v1/trip_service.proto \
+	  contracts/proto/push/v1/push.proto
 
 generate-mockgen:
 	go generate ./...

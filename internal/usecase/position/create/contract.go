@@ -29,6 +29,10 @@ type (
 		Cancel(tripID uuid.UUID)
 	}
 
+	positionBroadcaster interface {
+		Publish(p position.Position)
+	}
+
 	metrics interface {
 		PositionSaved(ctx context.Context)
 	}

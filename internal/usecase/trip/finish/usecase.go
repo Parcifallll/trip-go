@@ -19,6 +19,8 @@ type UseCase struct {
 	history historyRepository
 	tx      txManager
 	metrics metrics
+	events  eventPublisher
+	streams streamCloser
 	logger  *slog.Logger
 	now     func() time.Time
 }
@@ -28,6 +30,8 @@ func New(
 	history historyRepository,
 	tx txManager,
 	metrics metrics,
+	events eventPublisher,
+	streams streamCloser,
 	logger *slog.Logger,
 	now func() time.Time,
 ) *UseCase {
@@ -36,6 +40,8 @@ func New(
 		history: history,
 		tx:      tx,
 		metrics: metrics,
+		events:  events,
+		streams: streams,
 		logger:  logger,
 		now:     now,
 	}
@@ -73,6 +79,18 @@ func (u *UseCase) Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error) 
 
 	u.metrics.TripCompleted(ctx)
 	u.logger.InfoContext(ctx, "trip completed", slog.String("trip_id", result.ID.String()))
+
+	// Открытые потоки координат этой поездки закрываются: передавать больше нечего.
+	u.streams.TripFinished(result.ID)
+
+	// Поездка уже завершена и закоммичена: если событие не ушло, откатывать нечего,
+	// оно просто теряется (его закрывает transactional outbox в ЛР5).
+	if err := u.events.PublishTripCompleted(context.WithoutCancel(ctx), result); err != nil {
+		u.logger.ErrorContext(ctx, "trip completed event lost",
+			slog.String("trip_id", result.ID.String()),
+			slog.Any("error", err),
+		)
+	}
 
 	return result, nil
 }

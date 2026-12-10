@@ -43,7 +43,7 @@ func NewPositionMetrics(mp metric.MeterProvider) (*PositionMetrics, error) {
 	requests, err := meter.Int64Counter(
 		"tripgo.position_requests",
 		metric.WithUnit("{request}"),
-		metric.WithDescription("How an attempt to request a position ended: success, error or dropped."),
+		metric.WithDescription("How an attempt to request a position ended: success, error or cancelled."),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create position_requests counter: %w", err)

@@ -35,8 +35,19 @@ type Config struct {
 	PositionStaleAfter    time.Duration `env:"POSITION_STALE_AFTER" env-required:"true"`
 	PositionWorkers       int           `env:"POSITION_WORKERS" env-required:"true"`
 	PositionQueueSize     int           `env:"POSITION_QUEUE_SIZE" env-required:"true"`
-	PushHTTPURL           string        `env:"PUSH_HTTP_URL" env-required:"true"`
+	PushGRPCAddr          string        `env:"PUSH_GRPC_ADDR" env-required:"true"`
 	PushRequestTimeout    time.Duration `env:"PUSH_REQUEST_TIMEOUT" env-required:"true"`
+
+	GRPCAddr             string `env:"GRPC_ADDR" env-required:"true"`
+	PositionStreamBuffer int    `env:"POSITION_STREAM_BUFFER" env-default:"16"`
+
+	BrokerBrokers         []string      `env:"BROKER_BROKERS" env-required:"true" env-separator:","`
+	BrokerPublishTimeout  time.Duration `env:"BROKER_PUBLISH_TIMEOUT" env-default:"2s"`
+	TripEventsTopic       string        `env:"TRIP_EVENTS_TOPIC" env-required:"true"`
+	TripCommandsTopic     string        `env:"TRIP_COMMANDS_TOPIC" env-required:"true"`
+	TripCommandsDLQTopic  string        `env:"TRIP_COMMANDS_DLQ_TOPIC" env-required:"true"`
+	ConsumerGroup         string        `env:"CONSUMER_GROUP" env-required:"true"`
+	ConsumerHandleTimeout time.Duration `env:"CONSUMER_HANDLE_TIMEOUT" env-default:"30s"`
 }
 
 func Load() (*Config, error) {

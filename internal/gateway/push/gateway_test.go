@@ -2,20 +2,21 @@ package push_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Parcifallll/trip-go/internal/gateway/push"
-	"github.com/Parcifallll/trip-go/internal/generated/pushapi"
+	pushv1 "github.com/Parcifallll/trip-go/internal/generated/push/v1"
 )
 
 var (
@@ -23,188 +24,203 @@ var (
 	driverID = uuid.MustParse("22222222-2222-2222-2222-222222222222")
 )
 
-func newGateway(t *testing.T, baseURL string, timeout time.Duration) (*push.Gateway, *tracetest.SpanRecorder) {
+type fakePushServer struct {
+	pushv1.UnimplementedPushServiceServer
+
+	mu      sync.Mutex
+	err     error
+	delay   time.Duration
+	request *pushv1.SendPushRequest
+}
+
+func (s *fakePushServer) SendPush(ctx context.Context, req *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+	s.mu.Lock()
+	s.request = req
+	err, delay := s.err, s.delay
+	s.mu.Unlock()
+
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &pushv1.SendPushResponse{MessageId: "m-1", AcceptedAt: timestamppb.Now()}, nil
+}
+
+type callRecorder struct {
+	mu    sync.Mutex
+	codes []int
+}
+
+func (r *callRecorder) ClientCall(_ context.Context, _ string, code int, _ time.Duration) {
+	r.mu.Lock()
+	r.codes = append(r.codes, code)
+	r.mu.Unlock()
+}
+
+func (r *callRecorder) last() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if len(r.codes) == 0 {
+		return -1
+	}
+
+	return r.codes[len(r.codes)-1]
+}
+
+func startServer(t *testing.T, fake *fakePushServer) string {
 	t.Helper()
 
-	recorder := tracetest.NewSpanRecorder()
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
 
-	g, err := push.New(push.Config{BaseURL: baseURL, Timeout: timeout}, provider.Tracer("test"))
+	srv := grpc.NewServer()
+	pushv1.RegisterPushServiceServer(srv, fake)
+
+	go func() { _ = srv.Serve(lis) }()
+
+	t.Cleanup(srv.Stop)
+
+	return lis.Addr().String()
+}
+
+func newGateway(t *testing.T, addr string, timeout time.Duration) (*push.Gateway, *callRecorder) {
+	t.Helper()
+
+	rec := &callRecorder{}
+
+	g, err := push.New(push.Config{Addr: addr, Timeout: timeout}, noop.NewTracerProvider().Tracer("test"), rec)
 	if err != nil {
 		t.Fatalf("new gateway: %v", err)
 	}
-	t.Cleanup(g.Close)
 
-	return g, recorder
-}
+	t.Cleanup(func() { _ = g.Close() })
 
-func acceptedHandler(t *testing.T, got *pushapi.PushRequest, gotTraceparent *string) http.HandlerFunc {
-	t.Helper()
-
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/push" {
-			t.Errorf("request = %s %s, want POST /api/v1/push", r.Method, r.URL.Path)
-		}
-		if err := json.NewDecoder(r.Body).Decode(got); err != nil {
-			t.Errorf("decode body: %v", err)
-		}
-		*gotTraceparent = r.Header.Get("traceparent")
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"message_id":"m-1","accepted_at":"2026-11-30T12:00:00Z"}`))
-	}
+	return g, rec
 }
 
 func TestGateway_RequestPosition_Success(t *testing.T) {
-	var (
-		got         pushapi.PushRequest
-		traceparent string
-	)
-	srv := httptest.NewServer(acceptedHandler(t, &got, &traceparent))
-	t.Cleanup(srv.Close)
-
-	g, recorder := newGateway(t, srv.URL, time.Second)
+	fake := &fakePushServer{}
+	g, rec := newGateway(t, startServer(t, fake), time.Second)
 
 	if err := g.RequestPosition(context.Background(), tripID, driverID); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatalf("request position: %v", err)
 	}
 
-	if got.Kind != pushapi.REQUESTPOSITION {
-		t.Errorf("kind = %q, want %q", got.Kind, pushapi.REQUESTPOSITION)
+	req := fake.request
+	if req.GetRecipientId() != driverID.String() {
+		t.Errorf("recipient = %q, want %q", req.GetRecipientId(), driverID)
 	}
-	if got.RecipientId != driverID {
-		t.Errorf("recipient_id = %s, want %s", got.RecipientId, driverID)
+	if req.GetKind() != pushv1.PushKind_PUSH_KIND_REQUEST_POSITION {
+		t.Errorf("kind = %v, want REQUEST_POSITION", req.GetKind())
 	}
-	if got.RequestId == "" {
+	if req.GetData()["trip_id"] != tripID.String() {
+		t.Errorf("data = %v, want trip_id %s", req.GetData(), tripID)
+	}
+	if req.GetRequestId() == "" {
 		t.Error("request_id must not be empty")
 	}
-	if got.Data == nil || (*got.Data)["trip_id"] != tripID.String() {
-		t.Errorf("data = %v, want trip_id %s", got.Data, tripID)
-	}
-	if traceparent == "" {
-		t.Error("traceparent header must be propagated")
-	}
-
-	spans := recorder.Ended()
-	if len(spans) != 1 || spans[0].Name() != "push.send" {
-		t.Fatalf("spans = %v, want one push.send span", spans)
-	}
-	if spans[0].Status().Code == codes.Error {
-		t.Errorf("span status = %v, want not error", spans[0].Status())
+	if got := rec.last(); got != int(codes.OK) {
+		t.Errorf("recorded code = %d, want OK", got)
 	}
 }
 
-func TestGateway_RequestPosition_StatusErrors(t *testing.T) {
-	statuses := []int{
-		http.StatusBadRequest,
-		http.StatusTooManyRequests,
-		http.StatusInternalServerError,
-		http.StatusServiceUnavailable,
-	}
-
-	for _, status := range statuses {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(status)
-			}))
-			t.Cleanup(srv.Close)
-
-			g, recorder := newGateway(t, srv.URL, time.Second)
+func TestGateway_RequestPosition_StatusCodesAreDistinguished(t *testing.T) {
+	for _, code := range []codes.Code{codes.Unavailable, codes.ResourceExhausted, codes.Internal} {
+		t.Run(code.String(), func(t *testing.T) {
+			fake := &fakePushServer{err: status.Error(code, "boom")}
+			g, rec := newGateway(t, startServer(t, fake), time.Second)
 
 			err := g.RequestPosition(context.Background(), tripID, driverID)
 
-			var statusErr *push.StatusError
-			if !errors.As(err, &statusErr) {
-				t.Fatalf("error = %v, want *push.StatusError", err)
+			var callErr *push.CallError
+			if !errors.As(err, &callErr) {
+				t.Fatalf("error = %v, want *push.CallError", err)
 			}
-			if statusErr.StatusCode != status {
-				t.Errorf("status code = %d, want %d", statusErr.StatusCode, status)
+			if callErr.Code != code {
+				t.Errorf("code = %s, want %s", callErr.Code, code)
 			}
-
-			spans := recorder.Ended()
-			if len(spans) != 1 || spans[0].Status().Code != codes.Error {
-				t.Errorf("spans = %v, want one span with error status", spans)
+			if got := rec.last(); got != int(code) {
+				t.Errorf("recorded code = %d, want %d", got, code)
 			}
 		})
 	}
 }
 
-func TestGateway_RequestPosition_TransportError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := srv.URL
-	srv.Close()
-
-	g, _ := newGateway(t, url, time.Second)
-
-	err := g.RequestPosition(context.Background(), tripID, driverID)
-
-	if err == nil {
-		t.Fatal("expected an error")
-	}
-	var statusErr *push.StatusError
-	if errors.As(err, &statusErr) {
-		t.Fatalf("a transport failure must not look like a status error: %v", err)
-	}
-}
-
 func TestGateway_RequestPosition_Timeout(t *testing.T) {
-	releaseHandler := make(chan struct{})
+	fake := &fakePushServer{delay: 2 * time.Second}
+	g, _ := newGateway(t, startServer(t, fake), 100*time.Millisecond)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(
-		_ http.ResponseWriter,
-		r *http.Request,
-	) {
-		select {
-		case <-r.Context().Done():
-		case <-releaseHandler:
-		}
-	}))
-
-	t.Cleanup(func() {
-		close(releaseHandler)
-		srv.Close()
-	})
-
-	g, _ := newGateway(t, srv.URL, 50*time.Millisecond)
-
+	start := time.Now()
 	err := g.RequestPosition(context.Background(), tripID, driverID)
 
-	if err == nil {
-		t.Fatal("expected a timeout error")
+	var callErr *push.CallError
+	if !errors.As(err, &callErr) || callErr.Code != codes.DeadlineExceeded {
+		t.Fatalf("error = %v, want DEADLINE_EXCEEDED", err)
 	}
-
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want context.DeadlineExceeded", err)
-	}
-
-	if _, ok := errors.AsType[*push.StatusError](err); ok {
-		t.Fatalf("a timeout must not look like a status error: %v", err)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("call took %s, the timeout must cut it short", elapsed)
 	}
 }
 
 func TestGateway_RequestPosition_ContextCancelled(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	t.Cleanup(srv.Close)
-
-	g, _ := newGateway(t, srv.URL, time.Second)
+	fake := &fakePushServer{delay: 2 * time.Second}
+	g, _ := newGateway(t, startServer(t, fake), 5*time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	time.AfterFunc(50*time.Millisecond, cancel)
 
-	if err := g.RequestPosition(ctx, tripID, driverID); !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want %v", err, context.Canceled)
+	err := g.RequestPosition(ctx, tripID, driverID)
+
+	var callErr *push.CallError
+	if !errors.As(err, &callErr) || callErr.Code != codes.Canceled {
+		t.Fatalf("error = %v, want CANCELED", err)
+	}
+}
+
+func TestGateway_RequestPosition_TransportError(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	addr := lis.Addr().String()
+	_ = lis.Close()
+
+	g, _ := newGateway(t, addr, 500*time.Millisecond)
+
+	err = g.RequestPosition(context.Background(), tripID, driverID)
+
+	var callErr *push.CallError
+	if !errors.As(err, &callErr) {
+		t.Fatalf("error = %v, want *push.CallError", err)
+	}
+	if callErr.Code != codes.Unavailable && callErr.Code != codes.DeadlineExceeded {
+		t.Errorf("code = %s, want UNAVAILABLE or DEADLINE_EXCEEDED", callErr.Code)
 	}
 }
 
 func TestNew_RejectsInvalidConfig(t *testing.T) {
-	if _, err := push.New(push.Config{BaseURL: "", Timeout: time.Second}, nil); err == nil {
-		t.Error("expected an error for an empty url")
+	tests := map[string]push.Config{
+		"empty address": {Timeout: time.Second},
+		"zero timeout":  {Addr: "localhost:1"},
 	}
-	if _, err := push.New(push.Config{BaseURL: "http://localhost", Timeout: 0}, nil); err == nil {
-		t.Error("expected an error for a zero timeout")
+
+	for name, cfg := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := push.New(cfg, noop.NewTracerProvider().Tracer("test"), nil); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
 	}
 }
