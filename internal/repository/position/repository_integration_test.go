@@ -192,6 +192,10 @@ type noopCanceller struct{}
 
 func (noopCanceller) Cancel(uuid.UUID) {}
 
+type noopBroadcaster struct{}
+
+func (noopBroadcaster) Publish(positiondomain.Position) {}
+
 type noopMetrics struct{}
 
 func (noopMetrics) PositionSaved(context.Context) {}
@@ -213,10 +217,10 @@ func (e *env) createPosition(tripID uuid.UUID, at time.Time, updateErr error) er
 	if updateErr != nil {
 		uc = positioncreate.New(
 			failingUpdateTrips{Repository: e.trips, err: updateErr},
-			e.positions, e.tx, noopCanceller{}, noopMetrics{}, now,
+			e.positions, e.tx, noopCanceller{}, noopBroadcaster{}, noopMetrics{}, now,
 		)
 	} else {
-		uc = positioncreate.New(e.trips, e.positions, e.tx, noopCanceller{}, noopMetrics{}, now)
+		uc = positioncreate.New(e.trips, e.positions, e.tx, noopCanceller{}, noopBroadcaster{}, noopMetrics{}, now)
 	}
 
 	_, err := uc.Execute(context.Background(), model.CreatePositionInput{

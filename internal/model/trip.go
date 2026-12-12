@@ -20,3 +20,8 @@ type StatusChange struct {
 	To     trip.Status
 	Reason string
 }
+
+type CreateTripCommandInput struct {
+	CommandID uuid.UUID
+	Trip      CreateTripInput
+}

@@ -14,6 +14,7 @@ type UseCase struct {
 	positions positionRepository
 	tx        txManager
 	canceller staleCheckCanceller
+	streams   positionBroadcaster
 	metrics   metrics
 	now       func() time.Time
 }
@@ -23,6 +24,7 @@ func New(
 	positions positionRepository,
 	tx txManager,
 	canceller staleCheckCanceller,
+	streams positionBroadcaster,
 	metrics metrics,
 	now func() time.Time,
 ) *UseCase {
@@ -31,6 +33,7 @@ func New(
 		positions: positions,
 		tx:        tx,
 		canceller: canceller,
+		streams:   streams,
 		metrics:   metrics,
 		now:       now,
 	}
@@ -72,6 +75,7 @@ func (u *UseCase) Execute(ctx context.Context, in model.CreatePositionInput) (po
 	}
 
 	u.canceller.Cancel(saved.TripID)
+	u.streams.Publish(saved)
 	u.metrics.PositionSaved(ctx)
 
 	return saved, nil

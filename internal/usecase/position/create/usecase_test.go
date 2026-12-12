@@ -27,6 +27,7 @@ type fixture struct {
 	positions *MockpositionRepository
 	tx        *MocktxManager
 	canceller *MockstaleCheckCanceller
+	streams   *MockpositionBroadcaster
 	metrics   *Mockmetrics
 	uc        *create.UseCase
 }
@@ -40,10 +41,11 @@ func newFixture(t *testing.T) *fixture {
 		positions: NewMockpositionRepository(ctrl),
 		tx:        NewMocktxManager(ctrl),
 		canceller: NewMockstaleCheckCanceller(ctrl),
+		streams:   NewMockpositionBroadcaster(ctrl),
 		metrics:   NewMockmetrics(ctrl),
 	}
 	f.uc = create.New(
-		f.trips, f.positions, f.tx, f.canceller, f.metrics,
+		f.trips, f.positions, f.tx, f.canceller, f.streams, f.metrics,
 		func() time.Time { return now },
 	)
 
@@ -105,6 +107,11 @@ func TestUseCase_Execute_Success(t *testing.T) {
 		),
 
 		f.canceller.EXPECT().Cancel(tripID),
+		f.streams.EXPECT().Publish(gomock.Any()).Do(func(p position.Position) {
+			if p.ID != 42 || p.TripID != tripID {
+				t.Errorf("broadcast position = %+v, want the saved one", p)
+			}
+		}),
 		f.metrics.EXPECT().PositionSaved(gomock.Any()),
 	)
 

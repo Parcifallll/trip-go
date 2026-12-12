@@ -30,6 +30,8 @@ type fixture struct {
 	history *MockhistoryRepository
 	tx      *MocktxManager
 	metrics *Mockmetrics
+	events  *MockeventPublisher
+	streams *MockstreamCloser
 	uc      *finish.UseCase
 }
 
@@ -42,9 +44,11 @@ func newFixture(t *testing.T) *fixture {
 		history: NewMockhistoryRepository(ctrl),
 		tx:      NewMocktxManager(ctrl),
 		metrics: NewMockmetrics(ctrl),
+		events:  NewMockeventPublisher(ctrl),
+		streams: NewMockstreamCloser(ctrl),
 	}
 	f.uc = finish.New(
-		f.trips, f.history, f.tx, f.metrics,
+		f.trips, f.history, f.tx, f.metrics, f.events, f.streams,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		func() time.Time { return now },
 	)
@@ -98,6 +102,8 @@ func TestUseCase_Execute_Success(t *testing.T) {
 		Reason: "trip finished by driver",
 	}).Return(nil)
 	f.metrics.EXPECT().TripCompleted(gomock.Any())
+	f.events.EXPECT().PublishTripCompleted(gomock.Any(), want).Return(nil)
+	f.streams.EXPECT().TripFinished(tripID)
 
 	got, err := f.uc.Execute(context.Background(), tripID)
 	if err != nil {
@@ -159,5 +165,29 @@ func TestUseCase_Execute_HistoryError(t *testing.T) {
 
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("error = %v, want %v", err, errBoom)
+	}
+}
+
+func TestUseCase_Execute_PublishErrorDoesNotFailFinish(t *testing.T) {
+	f := newFixture(t)
+
+	finishedAt := now
+	want := activeTrip()
+	want.Status = trip.StatusCompleted
+	want.FinishedAt = &finishedAt
+
+	f.trips.EXPECT().GetForUpdate(gomock.Any(), tripID).Return(activeTrip(), nil)
+	f.trips.EXPECT().Update(gomock.Any(), want).Return(nil)
+	f.history.EXPECT().Add(gomock.Any(), gomock.Any()).Return(nil)
+	f.metrics.EXPECT().TripCompleted(gomock.Any())
+	f.events.EXPECT().PublishTripCompleted(gomock.Any(), want).Return(errBoom)
+	f.streams.EXPECT().TripFinished(tripID)
+
+	got, err := f.uc.Execute(context.Background(), tripID)
+	if err != nil {
+		t.Fatalf("a lost event must not fail the finished trip, got: %v", err)
+	}
+	if got.Status != trip.StatusCompleted {
+		t.Errorf("status = %q, want %q", got.Status, trip.StatusCompleted)
 	}
 }

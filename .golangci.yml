@@ -55,6 +55,12 @@ linters:
               desc: домен не знает про телеметрию
             - pkg: github.com/Parcifallll/trip-go/internal/generated
               desc: домен не знает про API-типы
+            - pkg: google.golang.org/grpc
+              desc: домен не знает про gRPC
+            - pkg: google.golang.org/protobuf
+              desc: домен не знает про protobuf
+            - pkg: github.com/twmb/franz-go
+              desc: домен не знает про брокер
         usecase:
           files:
             - "**/internal/usecase/**"
@@ -69,6 +75,12 @@ linters:
               desc: usecase не знает про SQL
             - pkg: github.com/Parcifallll/trip-go/internal/generated
               desc: usecase не знает про API-типы
+            - pkg: google.golang.org/grpc
+              desc: usecase не знает про gRPC
+            - pkg: google.golang.org/protobuf
+              desc: usecase не знает про protobuf
+            - pkg: github.com/twmb/franz-go
+              desc: usecase не знает про брокер
         http:
           files:
             - "**/internal/http/**"
@@ -77,6 +89,25 @@ linters:
               desc: транспорт не ходит в репозитории напрямую
             - pkg: github.com/Parcifallll/trip-go/internal/infra
               desc: транспорт не ходит в инфраструктуру напрямую
+        grpc:
+          files:
+            - "**/internal/grpc/**"
+          deny:
+            - pkg: github.com/Parcifallll/trip-go/internal/repository
+              desc: gRPC-транспорт не ходит в репозитории напрямую
+            - pkg: github.com/Parcifallll/trip-go/internal/infra
+              desc: gRPC-транспорт не ходит в инфраструктуру напрямую
+        consumer:
+          files:
+            - "**/internal/consumer/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/Parcifallll/trip-go/internal/repository
+              desc: обработчик сообщений ходит в usecase, а не в репозитории
+            - pkg: github.com/jackc/pgx
+              desc: обработчик сообщений не знает про БД
+            - pkg: github.com/twmb/franz-go
+              desc: клиент брокера спрятан в internal/infra/kafka
 
     # Запрещает обращения через идентификатор с подчёркиванием, поэтому пакеты
     # называем без snake_case: internal/adapter/http, а не internal/adapter/http_server.
